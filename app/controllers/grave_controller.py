@@ -35,6 +35,7 @@ SEARCHABLE_FIELDS = {
     "father_or_husband_name": Grave.father_or_husband_name,
     "gender": Grave.gender,
     "date_of_death": Grave.date_of_death,
+    "old_grave_id": Grave.old_grave_id,
 }
 
 
@@ -85,8 +86,74 @@ def search_graves(
                     detail="date_of_death search_term must be in YYYY-MM-DD format",
                 )
             conditions.append(column == parsed_date)
+        elif search_field == "old_grave_id":
+            # Exact match, not substring - this is an identifier, so
+            # searching "7" should only ever match grave "7", not every
+            # grave_id that happens to contain the digit 7 (17, 27, 70-79,
+            # 107, ...).
+            conditions.append(column == search_term)
         else:
             conditions.append(column.ilike(f"%{search_term}%"))
+
+    count_statement = select(func.count()).select_from(Grave).where(*conditions)
+    total = session.exec(count_statement).one()
+
+    statement = (
+        select(Grave)
+        .where(*conditions)
+        .order_by(Grave.created_at.desc())
+        .offset((page - 1) * page_size)
+        .limit(page_size)
+    )
+    items = session.exec(statement).all()
+
+    total_pages = (total + page_size - 1) // page_size if total else 0
+
+    return GravePaginatedRead(
+        items=items,
+        total=total,
+        page=page,
+        page_size=page_size,
+        total_pages=total_pages,
+    )
+
+
+def find_grave(
+    grave_id: Optional[str] = None,
+    name: Optional[str] = None,
+    page: int = 1,
+    page_size: int = 20,
+    session: Session = Depends(get_session),
+) -> GravePaginatedRead:
+    """
+    Public home-page grave finder (Grave ID + Name boxes on `/`).
+
+    Unlike search_graves() above - which filters on exactly one field,
+    for the /graves list page's single-field dropdown - this ANDs grave_id
+    and name together when BOTH are provided. That means searching
+    grave_id=7 + name=imran only returns a match if grave 7 is actually
+    named something containing "imran"; if grave 7 exists but is named
+    something else, this correctly returns zero results rather than
+    returning grave 7 regardless of the name not matching.
+
+    grave_id matches old_grave_id exactly (same reasoning as search_graves).
+    name matches deceased_name as a substring, case-insensitive.
+    """
+    grave_id = grave_id.strip() if grave_id else None
+    name = name.strip() if name else None
+
+    if not grave_id and not name:
+        raise HTTPException(status_code=400, detail="Provide a grave_id and/or a name")
+    if page < 1:
+        raise HTTPException(status_code=400, detail="page must be >= 1")
+    if page_size < 1 or page_size > 100:
+        raise HTTPException(status_code=400, detail="page_size must be between 1 and 100")
+
+    conditions = [Grave.deceased_name.is_not(None), Grave.deceased_name != ""]
+    if grave_id:
+        conditions.append(Grave.old_grave_id == grave_id)
+    if name:
+        conditions.append(Grave.deceased_name.ilike(f"%{name}%"))
 
     count_statement = select(func.count()).select_from(Grave).where(*conditions)
     total = session.exec(count_statement).one()
