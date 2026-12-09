@@ -1,4 +1,6 @@
 # main.py
+import os
+from dotenv import load_dotenv
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -10,17 +12,29 @@ from app.routes.grave_route import router as grave_router
 from app.routes.role_route import router as role_router
 from app.routes.platform_log_route import router as platform_log_router
 
+load_dotenv()
+
+DEFAULT_CORS_ORIGINS = [
+    "http://localhost:3000",
+    "http://192.168.0.144:3000",
+    "https://python-graveyard-frontend.vercel.app",
+    "https://python-graveyard-frontend-5ntajmkcw.vercel.app",
+    "https://surtee.sidatsuite.com",
+    "https://surtee.sidat.net",
+]
+
+raw_origins = os.getenv("CORS_ORIGINS", "")
+cors_origins = [
+    origin.strip().rstrip("/")
+    for origin in raw_origins.split(",")
+    if origin.strip()
+] or DEFAULT_CORS_ORIGINS
+
 app = FastAPI()
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "http://localhost:3000",
-        "http://192.168.0.144:3000",
-        "https://python-graveyard-frontend.vercel.app",
-        "https://python-graveyard-frontend-5ntajmkcw.vercel.app",
-        "https://surtee.sidatsuite.com"
-    ],
+    allow_origins=cors_origins,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
