@@ -27,6 +27,10 @@ def get_current_user(request: Request, session: Session = Depends(get_session)) 
     """
     token = request.cookies.get("token")
     if not token:
+        auth_header = request.headers.get("authorization", "")
+        if auth_header.lower().startswith("bearer "):
+            token = auth_header[7:].strip()
+    if not token:
         raise HTTPException(status_code=401, detail="Not authenticated")
 
     try:
