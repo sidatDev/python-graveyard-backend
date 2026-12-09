@@ -1,15 +1,21 @@
+import csv
+import io
 import uuid
 from datetime import datetime, date as date_type
 from typing import Optional
-from fastapi import HTTPException, Depends
+from fastapi import HTTPException, Depends, Request
+from fastapi.responses import Response
+from app.utils.activity_logger import get_actor_from_request, record_platform_log
 from sqlmodel import Session, select
-from sqlalchemy import func, cast, String
+from sqlalchemy import func, cast, String, case, extract
 from sqlalchemy.exc import IntegrityError
 
 from app.db.connection import get_session
 from app.models.grave_model import Grave
 from app.models.informer_model import Informer
 from app.models.deleted_grave_model import DeletedGrave
+from app.models.user_model import User
+from app.models.role_model import Role
 from app.schemas.grave_schema import (
     GraveWithInformerRead,
     GraveInformerDetailRead,
@@ -181,7 +187,18 @@ def find_grave(
 # Fields the PUBLIC suggestion dropdown supports - same values as the admin
 # SUGGESTION_FIELDS below, kept as a separate constant since the two search
 # domains (public vs admin) are intentionally decoupled.
-PUBLIC_SUGGESTION_FIELDS = {"deceased_name", "deceased_surname"}
+PUBLIC_SUGGESTION_FIELDS = {
+    "deceased_name",
+    "deceased_surname",
+    "father_or_husband_name",
+    "informer_full_name",
+}
+
+SUGGESTION_COLUMN_MAP = {
+    "deceased_surname": Grave.deceased_surname,
+    "father_or_husband_name": Grave.father_or_husband_name,
+    "informer_full_name": Informer.informer_full_name,
+}
 
 
 def get_public_grave_search_suggestions(
@@ -364,7 +381,18 @@ def _build_admin_search_condition(
 # Fields that support the type-ahead suggestion dropdown. Deliberately a
 # small subset of ADMIN_SEARCH_FIELDS - suggestions only make sense for
 # free-text name fields, not IDs, dates, or enums.
-SUGGESTION_FIELDS = {"deceased_name", "deceased_surname"}
+SUGGESTION_FIELDS = {
+    "deceased_name",
+    "deceased_surname",
+    "father_or_husband_name",
+    "informer_full_name",
+}
+
+SUGGESTION_COLUMN_MAP = {
+    "deceased_surname": Grave.deceased_surname,
+    "father_or_husband_name": Grave.father_or_husband_name,
+    "informer_full_name": Informer.informer_full_name,
+}
 
 
 def get_grave_search_suggestions(
@@ -403,13 +431,14 @@ def get_grave_search_suggestions(
             .order_by(combined_name)
             .limit(limit)
         )
-    else:  # deceased_surname
+    else:
+        col = SUGGESTION_COLUMN_MAP[search_field]
         statement = (
-            select(Grave.deceased_surname)
-            .where(Grave.deceased_surname.is_not(None))
-            .where(Grave.deceased_surname.ilike(term_pattern))
+            select(col)
+            .where(col.is_not(None))
+            .where(col.ilike(term_pattern))
             .distinct()
-            .order_by(Grave.deceased_surname)
+            .order_by(col)
             .limit(limit)
         )
 
@@ -417,29 +446,26 @@ def get_grave_search_suggestions(
     return [value for value in results if value]
 
 
-def search_graves_with_informers(
+def _build_admin_filter_conditions(
     search_field: Optional[str] = None,
     search_term: Optional[str] = None,
     search_term_to: Optional[str] = None,
-    page: int = 1,
-    page_size: int = 20,
-    session: Session = Depends(get_session),
-) -> GraveWithInformerPaginatedRead:
-    """
-    Paginated admin grave list (with joined informer columns), matching the
-    columns/search fields used on /admin/super-admin/graves/view. No search
-    is required - omitting search_field/search_term returns page 1 of
-    everything, ordered newest first, same as the old unpaginated behavior.
-
-    search_term_to is only used for date_of_death/date_buried: when set,
-    the search becomes an inclusive range (search_term <= column <=
-    search_term_to) instead of an exact match.
-    """
-    if page < 1:
-        raise HTTPException(status_code=400, detail="page must be >= 1")
-    if page_size < 1 or page_size > 100:
-        raise HTTPException(status_code=400, detail="page_size must be between 1 and 100")
-
+    deceased_name: Optional[str] = None,
+    deceased_surname: Optional[str] = None,
+    father_or_husband_name: Optional[str] = None,
+    gender: Optional[str] = None,
+    identification_number: Optional[str] = None,
+    grave_id: Optional[str] = None,
+    zone_id: Optional[str] = None,
+    informer_full_name: Optional[str] = None,
+    informer_cnic: Optional[str] = None,
+    date_of_death_from: Optional[str] = None,
+    date_of_death_to: Optional[str] = None,
+    date_buried_from: Optional[str] = None,
+    date_buried_to: Optional[str] = None,
+    has_grave_id: Optional[bool] = None,
+) -> list:
+    """Build SQLAlchemy WHERE conditions for admin search and CSV export."""
     conditions = []
     if search_field is not None or search_term is not None:
         if not search_field or not search_term:
@@ -460,6 +486,97 @@ def search_graves_with_informers(
         conditions.append(
             _build_admin_search_condition(search_field, search_term, search_term_to)
         )
+
+    multi_text_filters = {
+        "deceased_name": deceased_name,
+        "deceased_surname": deceased_surname,
+        "father_or_husband_name": father_or_husband_name,
+        "gender": gender,
+        "identification_number": identification_number,
+        "grave_id": grave_id,
+        "zone_id": zone_id,
+        "informer_full_name": informer_full_name,
+        "informer_cnic": informer_cnic,
+    }
+    for field_name, raw_value in multi_text_filters.items():
+        if raw_value and raw_value.strip():
+            conditions.append(_build_admin_search_condition(field_name, raw_value))
+
+    multi_date_filters = [
+        ("date_of_death", date_of_death_from, date_of_death_to),
+        ("date_buried", date_buried_from, date_buried_to),
+    ]
+    for field_name, from_val, to_val in multi_date_filters:
+        from_clean = from_val.strip() if from_val else ""
+        to_clean = to_val.strip() if to_val else ""
+        if from_clean:
+            conditions.append(
+                _build_admin_search_condition(field_name, from_clean, to_clean or None)
+            )
+        elif to_clean:
+            end_date = _parse_search_date(field_name, to_clean, f"{field_name}_to")
+            conditions.append(ADMIN_DATE_RANGE_FIELDS[field_name] <= end_date)
+
+    if has_grave_id is True:
+        conditions.append(Grave.grave_id.is_not(None))
+    elif has_grave_id is False:
+        conditions.append(Grave.grave_id.is_(None))
+
+    return conditions
+
+
+def search_graves_with_informers(
+    search_field: Optional[str] = None,
+    search_term: Optional[str] = None,
+    search_term_to: Optional[str] = None,
+    deceased_name: Optional[str] = None,
+    deceased_surname: Optional[str] = None,
+    father_or_husband_name: Optional[str] = None,
+    gender: Optional[str] = None,
+    identification_number: Optional[str] = None,
+    grave_id: Optional[str] = None,
+    zone_id: Optional[str] = None,
+    informer_full_name: Optional[str] = None,
+    informer_cnic: Optional[str] = None,
+    date_of_death_from: Optional[str] = None,
+    date_of_death_to: Optional[str] = None,
+    date_buried_from: Optional[str] = None,
+    date_buried_to: Optional[str] = None,
+    has_grave_id: Optional[bool] = None,
+    page: int = 1,
+    page_size: int = 20,
+    session: Session = Depends(get_session),
+) -> GraveWithInformerPaginatedRead:
+    """
+    Paginated admin grave list (with joined informer columns), matching the
+    columns/search fields used on /admin/super-admin/graves/view. Supports both
+    the legacy single-field (search_field/search_term) query and multi-field
+    filtering where all provided filters are ANDed together.
+    """
+    if page < 1:
+        raise HTTPException(status_code=400, detail="page must be >= 1")
+    if page_size < 1 or page_size > 100:
+        raise HTTPException(status_code=400, detail="page_size must be between 1 and 100")
+
+    conditions = _build_admin_filter_conditions(
+        search_field=search_field,
+        search_term=search_term,
+        search_term_to=search_term_to,
+        deceased_name=deceased_name,
+        deceased_surname=deceased_surname,
+        father_or_husband_name=father_or_husband_name,
+        gender=gender,
+        identification_number=identification_number,
+        grave_id=grave_id,
+        zone_id=zone_id,
+        informer_full_name=informer_full_name,
+        informer_cnic=informer_cnic,
+        date_of_death_from=date_of_death_from,
+        date_of_death_to=date_of_death_to,
+        date_buried_from=date_buried_from,
+        date_buried_to=date_buried_to,
+        has_grave_id=has_grave_id,
+    )
 
     count_statement = (
         select(func.count())
@@ -519,6 +636,219 @@ def search_graves_with_informers(
     )
 
 
+def export_graves_with_informers_csv(
+    request: Request,
+    deceased_name: Optional[str] = None,
+    deceased_surname: Optional[str] = None,
+    father_or_husband_name: Optional[str] = None,
+    gender: Optional[str] = None,
+    identification_number: Optional[str] = None,
+    grave_id: Optional[str] = None,
+    zone_id: Optional[str] = None,
+    informer_full_name: Optional[str] = None,
+    informer_cnic: Optional[str] = None,
+    date_of_death_from: Optional[str] = None,
+    date_of_death_to: Optional[str] = None,
+    date_buried_from: Optional[str] = None,
+    date_buried_to: Optional[str] = None,
+    has_grave_id: Optional[bool] = None,
+    session: Session = Depends(get_session),
+) -> Response:
+    """Export all matching graves (with informer columns) as a downloadable CSV."""
+    conditions = _build_admin_filter_conditions(
+        deceased_name=deceased_name,
+        deceased_surname=deceased_surname,
+        father_or_husband_name=father_or_husband_name,
+        gender=gender,
+        identification_number=identification_number,
+        grave_id=grave_id,
+        zone_id=zone_id,
+        informer_full_name=informer_full_name,
+        informer_cnic=informer_cnic,
+        date_of_death_from=date_of_death_from,
+        date_of_death_to=date_of_death_to,
+        date_buried_from=date_buried_from,
+        date_buried_to=date_buried_to,
+        has_grave_id=has_grave_id,
+    )
+
+    statement = select(Grave, Informer).join(Informer, Grave.id == Informer.grave_id, isouter=True)
+    if conditions:
+        statement = statement.where(*conditions)
+    results = session.exec(statement.order_by(Grave.created_at.desc())).all()
+
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerow([
+        "grave_id",
+        "old_grave_id",
+        "google_map_location",
+        "zone_id",
+        "deceased_name",
+        "deceased_surname",
+        "father_or_husband_name",
+        "date_of_birth",
+        "date_of_death",
+        "date_buried",
+        "islamic_date_of_death",
+        "identification_type",
+        "identification_number",
+        "gender",
+        "reason_of_death",
+        "neighbor_grave_id_1",
+        "neighbor_grave_id_2",
+        "native_place",
+        "informer_full_name",
+        "relationship_with_deceased",
+        "created_at",
+    ])
+    for grave, informer in results:
+        writer.writerow([
+            grave.grave_id if grave.grave_id is not None else "",
+            grave.old_grave_id or "",
+            grave.google_map_location or "",
+            grave.zone_id or "",
+            grave.deceased_name,
+            grave.deceased_surname or "",
+            grave.father_or_husband_name or "",
+            grave.date_of_birth.isoformat() if grave.date_of_birth else "",
+            grave.date_of_death.isoformat() if grave.date_of_death else "",
+            grave.date_buried.isoformat() if grave.date_buried else "",
+            grave.islamic_date_of_death or "",
+            grave.identification_type.value if grave.identification_type else "",
+            grave.identification_number or "",
+            grave.gender or "",
+            grave.reason_of_death or "",
+            grave.neighbor_grave_id_1 if grave.neighbor_grave_id_1 is not None else "",
+            grave.neighbor_grave_id_2 if grave.neighbor_grave_id_2 is not None else "",
+            grave.native_place or "",
+            informer.informer_full_name if informer else "",
+            informer.relationship_with_deceased if informer else "",
+            grave.created_at.isoformat() if grave.created_at else "",
+        ])
+
+    actor = get_actor_from_request(request)
+    actor_label = actor.full_name if actor else "Admin"
+    record_platform_log(
+        session,
+        category="graves",
+        action="exported_csv",
+        message=f"{actor_label} exported {len(results)} grave record(s) to CSV",
+        target_type="grave",
+        request=request,
+        metadata={"exported_count": len(results)},
+    )
+
+    return Response(
+        content=buf.getvalue(),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="graves-export.csv"'},
+    )
+
+
+def get_dashboard_stats(session: Session = Depends(get_session)) -> dict:
+    """Return live aggregate statistics and recent records for the Super Admin Dashboard."""
+    grave_counts = session.exec(
+        select(
+            func.count(Grave.id),
+            func.count(case((func.lower(Grave.gender) == "male", 1))),
+            func.count(case((func.lower(Grave.gender) == "female", 1))),
+            func.count(case((Grave.gender.is_(None), 1))),
+            func.count(case((Grave.grave_id.is_not(None), 1))),
+            func.count(case((Grave.grave_id.is_(None), 1))),
+        )
+    ).one()
+
+    total_informers = session.exec(select(func.count(Informer.id))).one()
+    user_counts = session.exec(
+        select(
+            func.count(User.id),
+            func.count(case((User.is_active.is_(True), 1))),
+        )
+    ).one()
+    total_roles = session.exec(select(func.count(Role.id))).one()
+    deleted_graves = session.exec(select(func.count(DeletedGrave.id))).one()
+
+    year_expr = cast(extract("year", Grave.date_buried), String)
+    burials_by_year_rows = session.exec(
+        select(year_expr.label("yr"), func.count(Grave.id))
+        .where(Grave.date_buried.is_not(None))
+        .group_by(year_expr)
+        .order_by(year_expr.desc())
+        .limit(10)
+    ).all()
+    burials_by_year = [
+        {"year": int(float(yr)), "count": cnt}
+        for yr, cnt in reversed(burials_by_year_rows)
+        if yr is not None
+    ]
+
+    top_places_rows = session.exec(
+        select(Grave.native_place, func.count(Grave.id))
+        .where(Grave.native_place.is_not(None), Grave.native_place != "")
+        .group_by(Grave.native_place)
+        .order_by(func.count(Grave.id).desc())
+        .limit(6)
+    ).all()
+    top_native_places = [
+        {"native_place": place, "count": cnt}
+        for place, cnt in top_places_rows
+    ]
+
+    recent_rows = session.exec(
+        select(Grave).order_by(Grave.created_at.desc()).limit(5)
+    ).all()
+    recent_graves = [
+        {
+            "id": str(g.id),
+            "deceased_name": g.deceased_name,
+            "deceased_surname": g.deceased_surname,
+            "gender": g.gender,
+            "date_buried": g.date_buried.isoformat() if g.date_buried else None,
+            "native_place": g.native_place,
+            "created_at": g.created_at.isoformat(),
+        }
+        for g in recent_rows
+    ]
+
+    return {
+        "total_graves": grave_counts[0],
+        "male_graves": grave_counts[1],
+        "female_graves": grave_counts[2],
+        "unknown_gender_graves": grave_counts[3],
+        "with_grave_id": grave_counts[4],
+        "without_grave_id": grave_counts[5],
+        "total_informers": total_informers,
+        "total_users": user_counts[0],
+        "active_users": user_counts[1],
+        "total_roles": total_roles,
+        "deleted_graves": deleted_graves,
+        "burials_by_year": burials_by_year,
+        "top_native_places": top_native_places,
+        "recent_graves": recent_graves,
+    }
+
+
+def get_grave_summary_counts(session: Session = Depends(get_session)) -> dict[str, int]:
+    """Return aggregate grave counts for the admin View Graves header tabs."""
+    row = session.exec(
+        select(
+            func.count(Grave.id),
+            func.count(case((func.lower(Grave.gender) == "male", 1))),
+            func.count(case((func.lower(Grave.gender) == "female", 1))),
+            func.count(case((Grave.grave_id.is_not(None), 1))),
+            func.count(case((Grave.grave_id.is_(None), 1))),
+        )
+    ).one()
+    return {
+        "all": row[0],
+        "male": row[1],
+        "female": row[2],
+        "with_grave_id": row[3],
+        "without_grave_id": row[4],
+    }
+
+
 def get_grave_with_informer(
     grave_id: uuid.UUID, session: Session = Depends(get_session)
 ) -> GraveInformerDetailRead:
@@ -567,6 +897,7 @@ def get_grave_with_informer(
 
 def create_grave_with_informer(
     payload: GraveInformerCreate,
+    request: Request,
     session: Session = Depends(get_session),
 ) -> GraveInformerDetailRead:
     grave_fields = {
@@ -612,12 +943,25 @@ def create_grave_with_informer(
             detail="A grave with this identification number already exists.",
         )
 
+    actor = get_actor_from_request(request)
+    actor_label = actor.full_name if actor else "Admin"
+    record_platform_log(
+        session,
+        category="graves",
+        action="created",
+        message=f'{actor_label} added grave record for "{grave.deceased_name}"',
+        target_type="grave",
+        target_id=str(grave.id),
+        request=request,
+    )
+
     return get_grave_with_informer(grave.id, session)
 
 
 def update_grave_with_informer(
     grave_id: uuid.UUID,
     payload: GraveInformerUpdate,
+    request: Request,
     session: Session = Depends(get_session),
 ) -> GraveInformerDetailRead:
     grave = session.get(Grave, grave_id)
@@ -678,10 +1022,26 @@ def update_grave_with_informer(
             detail="A grave with this identification number already exists.",
         )
 
+    actor = get_actor_from_request(request)
+    actor_label = actor.full_name if actor else "Admin"
+    record_platform_log(
+        session,
+        category="graves",
+        action="updated",
+        message=f'{actor_label} updated grave record for "{grave.deceased_name}"',
+        target_type="grave",
+        target_id=str(grave.id),
+        request=request,
+    )
+
     return get_grave_with_informer(grave_id, session)
 
 
-def delete_grave(grave_id: uuid.UUID, session: Session = Depends(get_session)) -> dict:
+def delete_grave(
+    grave_id: uuid.UUID,
+    request: Request,
+    session: Session = Depends(get_session),
+) -> dict:
     """Hard delete — kept for reference/API completeness, no longer called from the UI."""
     grave = session.get(Grave, grave_id)
     if not grave:
@@ -694,6 +1054,7 @@ def delete_grave(grave_id: uuid.UUID, session: Session = Depends(get_session)) -
         informer.grave_id = None
         session.add(informer)
 
+    deceased_name = grave.deceased_name
     session.delete(grave)
 
     try:
@@ -705,18 +1066,47 @@ def delete_grave(grave_id: uuid.UUID, session: Session = Depends(get_session)) -
             detail="Could not delete grave: related records still exist.",
         )
 
+    actor = get_actor_from_request(request)
+    actor_label = actor.full_name if actor else "Admin"
+    record_platform_log(
+        session,
+        category="graves",
+        action="deleted",
+        message=f'{actor_label} deleted grave record for "{deceased_name}"',
+        target_type="grave",
+        target_id=str(grave_id),
+        request=request,
+    )
+
     return {"message": "Grave record deleted successfully. Linked informer(s) were kept but unlinked."}
 
 
-def erase_grave(grave_id: uuid.UUID, session: Session = Depends(get_session)) -> dict:
+def erase_grave(
+    grave_id: uuid.UUID,
+    request: Request,
+    session: Session = Depends(get_session),
+) -> dict:
     grave = session.get(Grave, grave_id)
     if not grave:
         raise HTTPException(status_code=404, detail="Grave not found")
 
+    deceased_name = grave.deceased_name
     deleted_grave = DeletedGrave(**grave.model_dump())
     session.add(deleted_grave)
     session.delete(grave)
     session.commit()
+
+    actor = get_actor_from_request(request)
+    actor_label = actor.full_name if actor else "Admin"
+    record_platform_log(
+        session,
+        category="graves",
+        action="erased",
+        message=f'{actor_label} moved grave record for "{deceased_name}" to Deleted Graves',
+        target_type="grave",
+        target_id=str(grave_id),
+        request=request,
+    )
 
     return {"message": "Grave moved to Deleted Graves. Linked informer remains connected."}
 
@@ -762,11 +1152,16 @@ def get_deleted_graves_with_informers(
     return combined
 
 
-def restore_grave(grave_id: uuid.UUID, session: Session = Depends(get_session)) -> dict:
+def restore_grave(
+    grave_id: uuid.UUID,
+    request: Request,
+    session: Session = Depends(get_session),
+) -> dict:
     deleted_grave = session.get(DeletedGrave, grave_id)
     if not deleted_grave:
         raise HTTPException(status_code=404, detail="Deleted grave not found")
 
+    deceased_name = deleted_grave.deceased_name
     data = deleted_grave.model_dump(exclude={"deleted_at"})
     grave = Grave(**data)
     session.add(grave)
@@ -781,14 +1176,31 @@ def restore_grave(grave_id: uuid.UUID, session: Session = Depends(get_session)) 
             detail="Cannot restore: a grave with this identification number already exists.",
         )
 
+    actor = get_actor_from_request(request)
+    actor_label = actor.full_name if actor else "Admin"
+    record_platform_log(
+        session,
+        category="graves",
+        action="restored",
+        message=f'{actor_label} restored grave record for "{deceased_name}"',
+        target_type="grave",
+        target_id=str(grave_id),
+        request=request,
+    )
+
     return {"message": "Grave restored successfully."}
 
 
-def permanent_delete_grave(grave_id: uuid.UUID, session: Session = Depends(get_session)) -> dict:
+def permanent_delete_grave(
+    grave_id: uuid.UUID,
+    request: Request,
+    session: Session = Depends(get_session),
+) -> dict:
     deleted_grave = session.get(DeletedGrave, grave_id)
     if not deleted_grave:
         raise HTTPException(status_code=404, detail="Deleted grave not found")
 
+    deceased_name = deleted_grave.deceased_name
     informers = session.exec(
         select(Informer).where(Informer.grave_id == grave_id)
     ).all()
@@ -798,5 +1210,17 @@ def permanent_delete_grave(grave_id: uuid.UUID, session: Session = Depends(get_s
 
     session.delete(deleted_grave)
     session.commit()
+
+    actor = get_actor_from_request(request)
+    actor_label = actor.full_name if actor else "Admin"
+    record_platform_log(
+        session,
+        category="graves",
+        action="permanently_deleted",
+        message=f'{actor_label} permanently deleted grave record for "{deceased_name}"',
+        target_type="grave",
+        target_id=str(grave_id),
+        request=request,
+    )
 
     return {"message": "Grave permanently deleted. Linked informer(s) were unlinked."}

@@ -33,6 +33,67 @@ class GraveRead(BaseModel):
         from_attributes = True
 
 
+class GraveImportRowData(BaseModel):
+    grave_id: Optional[int] = None
+    old_grave_id: Optional[str] = None
+    google_map_location: Optional[str] = None
+    zone_id: Optional[str] = None
+    deceased_name: str
+    deceased_surname: Optional[str] = None
+    father_or_husband_name: Optional[str] = None
+    date_of_birth: Optional[date] = None
+    date_of_death: Optional[date] = None
+    date_buried: Optional[date] = None
+    islamic_date_of_death: Optional[str] = None
+    identification_type: Optional[IdentificationType] = None
+    identification_number: Optional[str] = None
+    gender: Optional[str] = None
+    reason_of_death: Optional[str] = None
+    neighbor_grave_id_1: Optional[int] = None
+    neighbor_grave_id_2: Optional[int] = None
+    native_place: Optional[str] = None
+
+
+class GraveImportExistingSummary(BaseModel):
+    id: uuid.UUID
+    grave_id: Optional[int] = None
+    old_grave_id: Optional[str] = None
+    deceased_name: str
+    deceased_surname: Optional[str] = None
+    date_buried: Optional[date] = None
+    identification_number: Optional[str] = None
+    native_place: Optional[str] = None
+
+
+class GraveImportDiffItem(BaseModel):
+    row_number: int
+    status: str  # "new" | "duplicate" | "conflict" | "invalid"
+    reason: Optional[str] = None
+    excel_row: GraveImportRowData
+    existing_row: Optional[GraveImportExistingSummary] = None
+
+
+class GraveImportDiffSummary(BaseModel):
+    total: int
+    new: int
+    duplicate: int
+    conflict: int
+    invalid: int
+
+
+class GraveImportDiffResponse(BaseModel):
+    summary: GraveImportDiffSummary
+    rows: list[GraveImportDiffItem]
+
+
+class GraveImportCommitRequest(BaseModel):
+    rows: list[GraveImportRowData]
+
+
+class GraveImportCommitResponse(BaseModel):
+    inserted: int
+
+
 class GravePaginatedRead(BaseModel):
     """Paginated response for the public grave search endpoint."""
     items: list[GraveRead]
@@ -71,6 +132,67 @@ class GraveWithInformerRead(BaseModel):
 
     class Config:
         from_attributes = True
+
+
+class GraveImportRowData(BaseModel):
+    grave_id: Optional[int] = None
+    old_grave_id: Optional[str] = None
+    google_map_location: Optional[str] = None
+    zone_id: Optional[str] = None
+    deceased_name: str
+    deceased_surname: Optional[str] = None
+    father_or_husband_name: Optional[str] = None
+    date_of_birth: Optional[date] = None
+    date_of_death: Optional[date] = None
+    date_buried: Optional[date] = None
+    islamic_date_of_death: Optional[str] = None
+    identification_type: Optional[IdentificationType] = None
+    identification_number: Optional[str] = None
+    gender: Optional[str] = None
+    reason_of_death: Optional[str] = None
+    neighbor_grave_id_1: Optional[int] = None
+    neighbor_grave_id_2: Optional[int] = None
+    native_place: Optional[str] = None
+
+
+class GraveImportExistingSummary(BaseModel):
+    id: uuid.UUID
+    grave_id: Optional[int] = None
+    old_grave_id: Optional[str] = None
+    deceased_name: str
+    deceased_surname: Optional[str] = None
+    date_buried: Optional[date] = None
+    identification_number: Optional[str] = None
+    native_place: Optional[str] = None
+
+
+class GraveImportDiffItem(BaseModel):
+    row_number: int
+    status: str  # "new" | "duplicate" | "conflict" | "invalid"
+    reason: Optional[str] = None
+    excel_row: GraveImportRowData
+    existing_row: Optional[GraveImportExistingSummary] = None
+
+
+class GraveImportDiffSummary(BaseModel):
+    total: int
+    new: int
+    duplicate: int
+    conflict: int
+    invalid: int
+
+
+class GraveImportDiffResponse(BaseModel):
+    summary: GraveImportDiffSummary
+    rows: list[GraveImportDiffItem]
+
+
+class GraveImportCommitRequest(BaseModel):
+    rows: list[GraveImportRowData]
+
+
+class GraveImportCommitResponse(BaseModel):
+    inserted: int
 
 
 class GraveWithInformerPaginatedRead(BaseModel):
@@ -118,6 +240,67 @@ class GraveInformerDetailRead(BaseModel):
 
     class Config:
         from_attributes = True
+
+
+class GraveImportRowData(BaseModel):
+    grave_id: Optional[int] = None
+    old_grave_id: Optional[str] = None
+    google_map_location: Optional[str] = None
+    zone_id: Optional[str] = None
+    deceased_name: str
+    deceased_surname: Optional[str] = None
+    father_or_husband_name: Optional[str] = None
+    date_of_birth: Optional[date] = None
+    date_of_death: Optional[date] = None
+    date_buried: Optional[date] = None
+    islamic_date_of_death: Optional[str] = None
+    identification_type: Optional[IdentificationType] = None
+    identification_number: Optional[str] = None
+    gender: Optional[str] = None
+    reason_of_death: Optional[str] = None
+    neighbor_grave_id_1: Optional[int] = None
+    neighbor_grave_id_2: Optional[int] = None
+    native_place: Optional[str] = None
+
+
+class GraveImportExistingSummary(BaseModel):
+    id: uuid.UUID
+    grave_id: Optional[int] = None
+    old_grave_id: Optional[str] = None
+    deceased_name: str
+    deceased_surname: Optional[str] = None
+    date_buried: Optional[date] = None
+    identification_number: Optional[str] = None
+    native_place: Optional[str] = None
+
+
+class GraveImportDiffItem(BaseModel):
+    row_number: int
+    status: str  # "new" | "duplicate" | "conflict" | "invalid"
+    reason: Optional[str] = None
+    excel_row: GraveImportRowData
+    existing_row: Optional[GraveImportExistingSummary] = None
+
+
+class GraveImportDiffSummary(BaseModel):
+    total: int
+    new: int
+    duplicate: int
+    conflict: int
+    invalid: int
+
+
+class GraveImportDiffResponse(BaseModel):
+    summary: GraveImportDiffSummary
+    rows: list[GraveImportDiffItem]
+
+
+class GraveImportCommitRequest(BaseModel):
+    rows: list[GraveImportRowData]
+
+
+class GraveImportCommitResponse(BaseModel):
+    inserted: int
 
 
 class GraveInformerUpdate(BaseModel):
@@ -210,3 +393,64 @@ class DeletedGraveWithInformerRead(BaseModel):
 
     class Config:
         from_attributes = True
+
+
+class GraveImportRowData(BaseModel):
+    grave_id: Optional[int] = None
+    old_grave_id: Optional[str] = None
+    google_map_location: Optional[str] = None
+    zone_id: Optional[str] = None
+    deceased_name: str
+    deceased_surname: Optional[str] = None
+    father_or_husband_name: Optional[str] = None
+    date_of_birth: Optional[date] = None
+    date_of_death: Optional[date] = None
+    date_buried: Optional[date] = None
+    islamic_date_of_death: Optional[str] = None
+    identification_type: Optional[IdentificationType] = None
+    identification_number: Optional[str] = None
+    gender: Optional[str] = None
+    reason_of_death: Optional[str] = None
+    neighbor_grave_id_1: Optional[int] = None
+    neighbor_grave_id_2: Optional[int] = None
+    native_place: Optional[str] = None
+
+
+class GraveImportExistingSummary(BaseModel):
+    id: uuid.UUID
+    grave_id: Optional[int] = None
+    old_grave_id: Optional[str] = None
+    deceased_name: str
+    deceased_surname: Optional[str] = None
+    date_buried: Optional[date] = None
+    identification_number: Optional[str] = None
+    native_place: Optional[str] = None
+
+
+class GraveImportDiffItem(BaseModel):
+    row_number: int
+    status: str  # "new" | "duplicate" | "conflict" | "invalid"
+    reason: Optional[str] = None
+    excel_row: GraveImportRowData
+    existing_row: Optional[GraveImportExistingSummary] = None
+
+
+class GraveImportDiffSummary(BaseModel):
+    total: int
+    new: int
+    duplicate: int
+    conflict: int
+    invalid: int
+
+
+class GraveImportDiffResponse(BaseModel):
+    summary: GraveImportDiffSummary
+    rows: list[GraveImportDiffItem]
+
+
+class GraveImportCommitRequest(BaseModel):
+    rows: list[GraveImportRowData]
+
+
+class GraveImportCommitResponse(BaseModel):
+    inserted: int

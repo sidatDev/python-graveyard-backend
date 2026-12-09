@@ -1,7 +1,7 @@
 # app/controllers/user_controller.py
 import uuid
 from datetime import datetime
-from fastapi import HTTPException, Depends
+from fastapi import HTTPException, Depends, Request
 from sqlmodel import Session, select
 
 from app.db.connection import get_session
@@ -9,9 +9,14 @@ from app.models.user_model import User
 from app.models.deleted_user_model import DeletedUser
 from app.models.role_model import Role
 from app.schemas.user_schema import UserCreate, UserUpdate
+from app.utils.activity_logger import get_actor_from_request, record_platform_log
 
 
-def create_user(user_in: UserCreate, session: Session = Depends(get_session)) -> User:
+def create_user(
+    user_in: UserCreate,
+    request: Request,
+    session: Session = Depends(get_session),
+) -> User:
     existing = session.exec(select(User).where(User.email == user_in.email)).first()
     if existing:
         raise HTTPException(status_code=400, detail="Email already registered")
@@ -32,6 +37,17 @@ def create_user(user_in: UserCreate, session: Session = Depends(get_session)) ->
     session.add(user)
     session.commit()
     session.refresh(user)
+    actor = get_actor_from_request(request)
+    actor_label = actor.full_name if actor else "Admin"
+    record_platform_log(
+        session,
+        category="users",
+        action="created",
+        message=f'{actor_label} created user "{user.full_name}" ({user.email})',
+        target_type="user",
+        target_id=str(user.id),
+        request=request,
+    )
     return user
 
 
@@ -47,7 +63,10 @@ def get_user(user_id: uuid.UUID, session: Session = Depends(get_session)) -> Use
 
 
 def update_user(
-    user_id: uuid.UUID, user_in: UserUpdate, session: Session = Depends(get_session)
+    user_id: uuid.UUID,
+    user_in: UserUpdate,
+    request: Request,
+    session: Session = Depends(get_session),
 ) -> User:
     user = session.get(User, user_id)
     if not user:
@@ -71,25 +90,57 @@ def update_user(
     session.add(user)
     session.commit()
     session.refresh(user)
+    actor = get_actor_from_request(request)
+    actor_label = actor.full_name if actor else "Admin"
+    record_platform_log(
+        session,
+        category="users",
+        action="updated",
+        message=f'{actor_label} updated user "{user.full_name}" ({user.email})',
+        target_type="user",
+        target_id=str(user.id),
+        request=request,
+    )
     return user
 
 
-def delete_user(user_id: uuid.UUID, session: Session = Depends(get_session)) -> dict:
+def delete_user(
+    user_id: uuid.UUID,
+    request: Request,
+    session: Session = Depends(get_session),
+) -> dict:
     """Hard delete — kept for reference/API completeness, no longer called from the UI."""
     user = session.get(User, user_id)
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
 
+    full_name, email = user.full_name, user.email
     session.delete(user)
     session.commit()
+    actor = get_actor_from_request(request)
+    actor_label = actor.full_name if actor else "Admin"
+    record_platform_log(
+        session,
+        category="users",
+        action="deleted",
+        message=f'{actor_label} deleted user "{full_name}" ({email})',
+        target_type="user",
+        target_id=str(user_id),
+        request=request,
+    )
     return {"message": "User deleted successfully"}
 
 
-def erase_user(user_id: uuid.UUID, session: Session = Depends(get_session)) -> dict:
+def erase_user(
+    user_id: uuid.UUID,
+    request: Request,
+    session: Session = Depends(get_session),
+) -> dict:
     user = session.get(User, user_id)
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
 
+    full_name, email = user.full_name, user.email
     data = user.model_dump()
     data["is_active"] = False
 
@@ -97,6 +148,18 @@ def erase_user(user_id: uuid.UUID, session: Session = Depends(get_session)) -> d
     session.add(deleted_user)
     session.delete(user)
     session.commit()
+
+    actor = get_actor_from_request(request)
+    actor_label = actor.full_name if actor else "Admin"
+    record_platform_log(
+        session,
+        category="users",
+        action="erased",
+        message=f'{actor_label} moved user "{full_name}" ({email}) to Deleted Users',
+        target_type="user",
+        target_id=str(user_id),
+        request=request,
+    )
 
     return {"message": "User moved to Deleted Users."}
 
@@ -106,7 +169,11 @@ def get_deleted_users(session: Session = Depends(get_session)) -> list[DeletedUs
     return session.exec(statement).all()
 
 
-def restore_user(user_id: uuid.UUID, session: Session = Depends(get_session)) -> dict:
+def restore_user(
+    user_id: uuid.UUID,
+    request: Request,
+    session: Session = Depends(get_session),
+) -> dict:
     deleted_user = session.get(DeletedUser, user_id)
     if not deleted_user:
         raise HTTPException(status_code=404, detail="Deleted user not found")
@@ -118,6 +185,7 @@ def restore_user(user_id: uuid.UUID, session: Session = Depends(get_session)) ->
             detail="Cannot restore: a user with this email already exists.",
         )
 
+    full_name, email = deleted_user.full_name, deleted_user.email
     data = deleted_user.model_dump(exclude={"deleted_at"})
     data["is_active"] = True
 
@@ -126,15 +194,44 @@ def restore_user(user_id: uuid.UUID, session: Session = Depends(get_session)) ->
     session.delete(deleted_user)
     session.commit()
 
+    actor = get_actor_from_request(request)
+    actor_label = actor.full_name if actor else "Admin"
+    record_platform_log(
+        session,
+        category="users",
+        action="restored",
+        message=f'{actor_label} restored user "{full_name}" ({email})',
+        target_type="user",
+        target_id=str(user_id),
+        request=request,
+    )
+
     return {"message": "User restored successfully."}
 
 
-def permanent_delete_user(user_id: uuid.UUID, session: Session = Depends(get_session)) -> dict:
+def permanent_delete_user(
+    user_id: uuid.UUID,
+    request: Request,
+    session: Session = Depends(get_session),
+) -> dict:
     deleted_user = session.get(DeletedUser, user_id)
     if not deleted_user:
         raise HTTPException(status_code=404, detail="Deleted user not found")
 
+    full_name, email = deleted_user.full_name, deleted_user.email
     session.delete(deleted_user)
     session.commit()
+
+    actor = get_actor_from_request(request)
+    actor_label = actor.full_name if actor else "Admin"
+    record_platform_log(
+        session,
+        category="users",
+        action="permanently_deleted",
+        message=f'{actor_label} permanently deleted user "{full_name}" ({email})',
+        target_type="user",
+        target_id=str(user_id),
+        request=request,
+    )
 
     return {"message": "User permanently deleted."}

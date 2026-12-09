@@ -8,6 +8,7 @@ from pydantic import BaseModel, EmailStr, model_validator
 class LoginRequest(BaseModel):
     email: EmailStr
     password: str
+    remember_me: bool = False
 
 
 class UserCreate(BaseModel):

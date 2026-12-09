@@ -8,6 +8,9 @@ from app.controllers.grave_controller import (
     get_graves_with_informers,
     search_graves_with_informers,
     get_grave_search_suggestions,
+    get_grave_summary_counts,
+    get_dashboard_stats,
+    export_graves_with_informers_csv,
     get_grave_with_informer,
     create_grave_with_informer,
     update_grave_with_informer,
@@ -17,6 +20,11 @@ from app.controllers.grave_controller import (
     restore_grave,
     permanent_delete_grave,
 )
+from app.controllers.grave_import_controller import (
+    download_grave_import_template,
+    preview_grave_import_diff,
+    commit_grave_import,
+)
 from app.schemas.grave_schema import (
     GraveRead,
     GravePaginatedRead,
@@ -24,6 +32,8 @@ from app.schemas.grave_schema import (
     GraveWithInformerPaginatedRead,
     GraveInformerDetailRead,
     DeletedGraveWithInformerRead,
+    GraveImportDiffResponse,
+    GraveImportCommitResponse,
 )
 from app.utils.auth_dependency import get_current_user
 
@@ -84,6 +94,39 @@ router.get(
     response_model=list[str],
     dependencies=[Depends(get_current_user)],
 )(get_grave_search_suggestions)
+
+router.get(
+    "/dashboard/stats",
+    dependencies=[Depends(get_current_user)],
+)(get_dashboard_stats)
+
+router.get(
+    "/with-informers/summary",
+    response_model=dict[str, int],
+    dependencies=[Depends(get_current_user)],
+)(get_grave_summary_counts)
+
+router.get(
+    "/with-informers/export",
+    dependencies=[Depends(get_current_user)],
+)(export_graves_with_informers_csv)
+
+router.get(
+    "/import/template",
+    dependencies=[Depends(get_current_user)],
+)(download_grave_import_template)
+
+router.post(
+    "/import/diff",
+    response_model=GraveImportDiffResponse,
+    dependencies=[Depends(get_current_user)],
+)(preview_grave_import_diff)
+
+router.post(
+    "/import/commit",
+    response_model=GraveImportCommitResponse,
+    dependencies=[Depends(get_current_user)],
+)(commit_grave_import)
 
 router.patch(
     "/{grave_id}/with-informer",

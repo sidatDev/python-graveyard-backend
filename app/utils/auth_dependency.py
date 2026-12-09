@@ -51,4 +51,5 @@ def get_current_user(request: Request, session: Session = Depends(get_session)) 
     if not user.is_active:
         raise HTTPException(status_code=403, detail="Account is inactive")
 
+    request.state.current_user = user
     return user

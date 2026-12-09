@@ -8,6 +8,7 @@ from app.routes.user_route import router as user_router
 from app.routes.auth_route import router as auth_router
 from app.routes.grave_route import router as grave_router
 from app.routes.role_route import router as role_router
+from app.routes.platform_log_route import router as platform_log_router
 
 app = FastAPI()
 
@@ -31,6 +32,7 @@ app.include_router(user_router)
 app.include_router(auth_router)
 app.include_router(grave_router)
 app.include_router(role_router)
+app.include_router(platform_log_router)
 
 
 if __name__ == "__main__":
